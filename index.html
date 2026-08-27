@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PECI Change Detection — What-If Simulator</title>
+<style>
+  :root{
+    --bg:#0f1620; --panel:#17202b; --panel2:#1d2731; --border:#2b3a49;
+    --text:#e8edf2; --muted:#93a4b5; --accent:#3aa0ff; --good:#2fbf71;
+    --bad:#e05a5a; --warn:#e0a93a; --diamond:#3a4a5c; --diamond-active:#e0a93a;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    background:var(--bg); color:var(--text); padding:24px; line-height:1.4;
+  }
+  h1{font-size:1.4rem; margin:0 0 4px;}
+  .subtitle{color:var(--muted); margin:0 0 20px; font-size:.9rem;}
+  .layout{display:grid; grid-template-columns:360px 1fr; gap:20px; align-items:start;}
+  @media (max-width:1000px){.layout{grid-template-columns:1fr;}}
+  .card{
+    background:var(--panel); border:1px solid var(--border); border-radius:10px;
+    padding:18px; margin-bottom:20px;
+  }
+  .card h2{font-size:1rem; margin:0 0 14px; color:var(--accent);}
+  label{display:block; font-size:.78rem; color:var(--muted); margin:12px 0 4px;}
+  label:first-of-type{margin-top:0;}
+  input[type=date], input[type=time], input[type=number], select{
+    width:100%; padding:8px 10px; background:var(--panel2); border:1px solid var(--border);
+    color:var(--text); border-radius:6px; font-size:.85rem;
+  }
+  .row2{display:grid; grid-template-columns:1fr 1fr; gap:10px;}
+  .checkbox-row{display:flex; align-items:center; gap:8px; margin-top:14px;}
+  .checkbox-row input{width:auto;}
+  .checkbox-row label{margin:0;}
+  button{
+    cursor:pointer; border:none; border-radius:6px; font-size:.85rem; font-weight:600;
+    padding:10px 14px;
+  }
+  #evalBtn{
+    width:100%; background:var(--accent); color:#001827; margin-top:18px; font-size:.9rem;
+  }
+  #evalBtn:hover{filter:brightness(1.1);}
+  .presets{display:flex; flex-wrap:wrap; gap:8px;}
+  .presets button{
+    background:var(--panel2); color:var(--text); border:1px solid var(--border); font-weight:500;
+    font-size:.78rem;
+  }
+  .presets button:hover{border-color:var(--accent); color:var(--accent);}
+  .verdict{
+    padding:16px; border-radius:8px; font-size:1.1rem; font-weight:700; text-align:center;
+    margin-bottom:14px;
+  }
+  .verdict.included{background:rgba(47,191,113,.15); color:var(--good); border:1px solid var(--good);}
+  .verdict.excluded{background:rgba(224,90,90,.15); color:var(--bad); border:1px solid var(--bad);}
+  .verdict.na{background:rgba(224,169,58,.15); color:var(--warn); border:1px solid var(--warn);}
+  .reason{font-size:.85rem; color:var(--text); background:var(--panel2); border:1px solid var(--border);
+    border-radius:8px; padding:12px 14px; margin-bottom:18px;}
+  .reason ul{margin:6px 0 0; padding-left:18px;}
+  .reason li{margin:3px 0;}
+  .note{font-size:.78rem; color:var(--muted); margin-top:8px;}
+  .flow-wrap{overflow-x:auto; padding:6px 0 10px;}
+  svg{display:block;}
+  .diamond{fill:var(--diamond); stroke:var(--border); stroke-width:1;}
+  .diamond.active{fill:var(--diamond-active); stroke:var(--diamond-active);}
+  .rect{fill:var(--panel2); stroke:var(--border); stroke-width:1;}
+  .rect.included{fill:rgba(47,191,113,.25); stroke:var(--good);}
+  .rect.excluded{fill:rgba(224,90,90,.25); stroke:var(--bad);}
+  .flowtext{fill:var(--text); font-size:11px; text-anchor:middle; pointer-events:none;}
+  .edge{stroke:var(--border); stroke-width:1.5; fill:none;}
+  .edge.active{stroke:var(--accent); stroke-width:2.5;}
+  .edgelabel{fill:var(--muted); font-size:10px;}
+  .timeline-wrap{overflow-x:auto;}
+  .badge{display:inline-block; font-size:.7rem; padding:2px 7px; border-radius:10px; margin-left:6px; vertical-align:middle;}
+  .badge.primary{background:rgba(58,160,255,.2); color:var(--accent);}
+  .badge.adhoc{background:rgba(224,169,58,.2); color:var(--warn);}
+  footer{color:var(--muted); font-size:.75rem; margin-top:24px; text-align:center;}
+</style>
+</head>
+<body>
+
+<h1>PECI Change Detection — What-If Simulator</h1>
+<p class="subtitle">Model whether a Workday change would be picked up by a Payroll Effective Change Interface (PECI) run, based on entry date, effective date, last successful run date, run type, and detection mode.</p>
+
+<div class="layout">
+  <!-- LEFT: Inputs -->
+  <div>
+    <div class="card">
+      <h2>Scenario Presets</h2>
+      <div class="presets">
+        <button data-preset="firstRun">First run of period (All Effective)</button>
+        <button data-preset="missedFuture">Missed future-effective change</button>
+        <button data-preset="additionalPeriod">Fix w/ Additional Pay Period</button>
+        <button data-preset="correction">Correction supersedes original</button>
+        <button data-preset="adhocHire">Ad Hoc + EDI hire re-send risk</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Pay Period</h2>
+      <div class="row2">
+        <div>
+          <label>Period Start</label>
+          <input type="date" id="periodStart">
+        </div>
+        <div>
+          <label>Period End</label>
+          <input type="date" id="periodEnd">
+        </div>
+      </div>
+      <label>Pay Period Length (days, for Additional Pay Periods math)</label>
+      <input type="number" id="periodLength" value="14" min="1">
+      <label>Additional Pay Periods</label>
+      <input type="number" id="additionalPeriods" value="0" min="0">
+
+      <div id="primaryOnly">
+        <label>Pay Period Status</label>
+        <select id="periodStatus">
+          <option value="notStarted">Not Yet Started</option>
+          <option value="inProgress">In Progress</option>
+          <option value="complete">Complete</option>
+        </select>
+        <div class="note">Primary runs auto-select detection mode: Not Yet Started → All Effective. In Progress → Incremental changes only.</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Run Configuration</h2>
+      <label>Run Type</label>
+      <select id="runType">
+        <option value="primary">Primary (scheduled)</option>
+        <option value="adhoc">Ad Hoc (unscheduled)</option>
+      </select>
+
+      <div id="adhocOnly" style="display:none;">
+        <label>Change Detection Mode (manual)</label>
+        <select id="manualMode">
+          <option value="allEffective">All Effective</option>
+          <option value="incremental">Incremental (since last run)</option>
+        </select>
+        <div class="checkbox-row">
+          <input type="checkbox" id="ediWorker">
+          <label for="ediWorker" style="margin:0;">Worker uses PECI Event Driven Integration (EDI) &amp; hire already sent</label>
+        </div>
+        <div class="note">Ad Hoc runs ignore EDI worker events and always use the current pay period only (Additional Pay Periods disabled).</div>
+      </div>
+
+      <label>Last Successful Run Date/Time (LSRD)</label>
+      <div class="row2">
+        <input type="date" id="lsrdDate">
+        <input type="time" id="lsrdTime">
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Event Being Tested</h2>
+      <label>Event Entry Date/Time (when entered in Workday)</label>
+      <div class="row2">
+        <input type="date" id="entryDate">
+        <input type="time" id="entryTime">
+      </div>
+      <label>Event Effective Date</label>
+      <input type="date" id="effectiveDate">
+      <button id="evalBtn">Evaluate Scenario</button>
+    </div>
+  </div>
+
+  <!-- RIGHT: Results -->
+  <div>
+    <div class="card">
+      <h2>Result</h2>
+      <div id="verdict" class="verdict na">Configure a scenario and click Evaluate</div>
+      <div id="reason" class="reason">Awaiting input…</div>
+    </div>
+
+    <div class="card">
+      <h2>Decision Path (Change Detection Logic)</h2>
+      <div class="flow-wrap">
+        <svg id="flowSvg" width="900" height="520" viewBox="0 0 900 520"></svg>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Timeline</h2>
+      <div class="timeline-wrap">
+        <svg id="timelineSvg" width="900" height="150" viewBox="0 0 900 150"></svg>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer>Built from Workday's "Concept: Payroll Effective Change Interface Change Detection" documentation. For training/analysis purposes — always validate against your tenant's actual PECI behavior.</footer>
+
+<script>
+/* ---------- Helpers ---------- */
+function dt(dateStr, timeStr){
+  if(!dateStr) return null;
+  return new Date(dateStr + 'T' + (timeStr || '00:00'));
+}
+function d(dateStr){
+  if(!dateStr) return null;
+  return new Date(dateStr + 'T00:00:00');
+}
+function fmt(dt){
+  if(!dt) return '—';
+  return dt.toLocaleString(undefined,{month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit'});
+}
+function fmtd(dt){
+  if(!dt) return '—';
+  return dt.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+}
+
+const els = {
+  periodStart: document.getElementById('periodStart'),
+  periodEnd: document.getElementById('periodEnd'),
+  periodLength: document.getElementById('periodLength'),
+  additionalPeriods: document.getElementById('additionalPeriods'),
+  runType: document.getElementById('runType'),
+  periodStatus: document.getElementById('periodStatus'),
+  manualMode: document.getElementById('manualMode'),
+  ediWorker: document.getElementById('ediWorker'),
+  lsrdDate: document.getElementById('lsrdDate'),
+  lsrdTime: document.getElementById('lsrdTime'),
+  entryDate: document.getElementById('entryDate'),
+  entryTime: document.getElementById('entryTime'),
+  effectiveDate: document.getElementById('effectiveDate'),
+  primaryOnly: document.getElementById('primaryOnly'),
+  adhocOnly: document.getElementById('adhocOnly'),
+  verdict: document.getElementById('verdict'),
+  reason: document.getElementById('reason'),
+};
+
+els.runType.addEventListener('change', () => {
+  const isAdhoc = els.runType.value === 'adhoc';
+  els.primaryOnly.style.display = isAdhoc ? 'none' : 'block';
+  els.adhocOnly.style.display = isAdhoc ? 'block' : 'none';
+});
+
+/* ---------- Core evaluation logic ---------- */
+function evaluate(){
+  const periodStart = d(els.periodStart.value);
+  const periodEnd = d(els.periodEnd.value);
+  const periodLength = parseInt(els.periodLength.value || '14', 10);
+  const runType = els.runType.value;
+  const additionalPeriods = runType === 'adhoc' ? 0 : (parseInt(els.additionalPeriods.value || '0', 10));
+  const lsrd = dt(els.lsrdDate.value, els.lsrdTime.value);
+  const entry = dt(els.entryDate.value, els.entryTime.value);
+  const effective = d(els.effectiveDate.value);
+  const ediRisk = runType === 'adhoc' && els.ediWorker.checked;
+
+  const path = []; // node ids visited, for flowchart highlighting
+  const edges = []; // edge ids visited "from-to-label"
+
+  if(!periodStart || !periodEnd || !lsrd || !entry || !effective){
+    return {
+      verdict:'na', title:'Missing input', bullets:['Please fill in all dates to evaluate a scenario.'],
+      path, edges, meta:{}
+    };
+  }
+
+  // Determine effective mode
+  let mode, modeSource;
+  if(runType === 'primary'){
+    const status = els.periodStatus.value;
+    if(status === 'complete'){
+      return {
+        verdict:'na', title:'Period already Complete',
+        bullets:['A Primary run should not be launched against a pay period marked Complete. Set status back to In Progress or Not Yet Started to evaluate.'],
+        path, edges, meta:{}
+      };
+    }
+    mode = status === 'notStarted' ? 'allEffective' : 'incremental';
+    modeSource = `Primary run + period status "${status === 'notStarted' ? 'Not Yet Started' : 'In Progress'}" auto-selected ${mode === 'allEffective' ? 'All Effective' : 'Incremental'} mode.`;
+  } else {
+    mode = els.manualMode.value;
+    modeSource = `Ad Hoc run — mode manually set to ${mode === 'allEffective' ? 'All Effective' : 'Incremental'}.`;
+  }
+
+  // extended period end = periodEnd + additionalPeriods * periodLength days
+  const extendedEnd = new Date(periodEnd);
+  extendedEnd.setDate(extendedEnd.getDate() + additionalPeriods * periodLength);
+
+  const entryAfterLsrd = entry > lsrd;
+  path.push('entryCheck');
+
+  let included, reasonBullets = [];
+
+  if(entryAfterLsrd){
+    edges.push('entryCheck-effCheck1-Yes');
+    path.push('effCheck1');
+    const inCurrentOrPrior = effective <= extendedEnd;
+    reasonBullets.push(`Event entry (${fmt(entry)}) is AFTER the Last Successful Run Date (${fmt(lsrd)}) → candidate for incremental pickup.`);
+    if(inCurrentOrPrior){
+      included = true;
+      path.push('included');
+      edges.push('effCheck1-included-Yes');
+      reasonBullets.push(`Effective date (${fmtd(effective)}) falls within the current${additionalPeriods>0 ? ' (+ '+additionalPeriods+' additional period(s))':''} or a prior pay period (on/before ${fmtd(extendedEnd)}).`);
+    } else {
+      included = false;
+      path.push('excluded');
+      edges.push('effCheck1-excluded-No');
+      reasonBullets.push(`Effective date (${fmtd(effective)}) is AFTER the current period window (ends ${fmtd(extendedEnd)}) — it falls in a future pay period, so Workday excludes it from this run.`);
+      reasonBullets.push(`Tip: increase "Additional Pay Periods" or run against the pay period the effective date actually belongs to.`);
+    }
+  } else {
+    edges.push('entryCheck-modeCheck-No');
+    path.push('modeCheck');
+    reasonBullets.push(`Event entry (${fmt(entry)}) is ON/BEFORE the Last Successful Run Date (${fmt(lsrd)}) → only picked up if this run uses All Effective mode.`);
+    reasonBullets.push(modeSource);
+    if(mode !== 'allEffective'){
+      included = false;
+      path.push('excluded');
+      edges.push('modeCheck-excluded-No');
+      reasonBullets.push(`Mode is Incremental, so changes entered before the LSRD are not re-scanned. This event was already accounted for (or missed) in a prior run.`);
+    } else {
+      edges.push('modeCheck-effCheck2-Yes');
+      path.push('effCheck2');
+      const inCurrentPeriod = effective <= extendedEnd && effective >= periodStart;
+      if(inCurrentPeriod){
+        included = true;
+        path.push('included');
+        edges.push('effCheck2-included-Yes');
+        reasonBullets.push(`Effective date (${fmtd(effective)}) falls within the current pay period window (${fmtd(periodStart)} – ${fmtd(extendedEnd)}), so All Effective mode picks it up regardless of entry date.`);
+      } else {
+        included = false;
+        path.push('excluded');
+        edges.push('effCheck2-excluded-No');
+        reasonBullets.push(`Effective date (${fmtd(effective)}) falls outside the current pay period window (${fmtd(periodStart)} – ${fmtd(extendedEnd)}), so it's excluded from this extract.`);
+      }
+    }
+  }
+
+  if(ediRisk){
+    reasonBullets.push(`⚠️ Ad Hoc + EDI: this run disregards EDI worker events. If the worker's hire event was already sent to the vendor via EDI, setting the pay period/LSRD to re-include the hire will cause it to be sent again.`);
+  }
+
+  return {
+    verdict: included ? 'included' : 'excluded',
+    title: included ? '✅ Event INCLUDED in Payroll Extract' : '❌ Event EXCLUDED from Payroll Extract',
+    bullets: reasonBullets,
+    path, edges,
+    meta: { mode, extendedEnd, periodStart, periodEnd, lsrd, entry, effective, runType }
+  };
+}
+
+/* ---------- Flowchart rendering ---------- */
+const flowNodes = {
+  entryCheck:  {type:'diamond', x:150, y:70,  w:190, h:90, label:'Event Entry Date\nafter last\nsuccessful run?'},
+  effCheck1:   {type:'diamond', x:430, y:70,  w:200, h:90, label:'Event Effective Date\nin current or\nprior period?'},
+  included:    {type:'rect',    x:720, y:60,  w:150, h:70, label:'Event in\nPayroll Extract', cls:'included'},
+  modeCheck:   {type:'diamond', x:150, y:230, w:190, h:90, label:'Change Detection\nMode set to\nAll Effective?'},
+  excluded:    {type:'rect',    x:430, y:390, w:170, h:70, label:'Event NOT in\nPayroll Extract', cls:'excluded'},
+  effCheck2:   {type:'diamond', x:150, y:390, w:190, h:90, label:'Event Effective Date\nin current\nperiod?'},
+};
+const flowEdges = [
+  {from:'entryCheck', to:'effCheck1', label:'Yes', points:[[245,70],[335,115]]},
+  {from:'effCheck1',  to:'included',  label:'Yes', points:[[630,115],[720,95]]},
+  {from:'effCheck1',  to:'excluded',  label:'No',  points:[[530,160],[515,390]]},
+  {from:'entryCheck', to:'modeCheck', label:'No',  points:[[245,160],[245,230]]},
+  {from:'modeCheck',  to:'excluded',  label:'No',  points:[[340,275],[430,410]]},
+  {from:'modeCheck',  to:'effCheck2', label:'Yes', points:[[245,320],[245,390]]},
+  {from:'effCheck2',  to:'excluded',  label:'No',  points:[[340,435],[430,435]]},
+  {from:'effCheck2',  to:'included',  label:'Yes', points:[[300,480],[795,480],[795,130]]},
+];
+
+function drawDiamond(svg, node, id, active){
+  const {x,y,w,h,label} = node;
+  const cx = x+w/2, cy = y+h/2;
+  const points = `${cx},${y} ${x+w},${cy} ${cx},${y+h} ${x},${cy}`;
+  return `<polygon class="diamond ${active?'active':''}" points="${points}" data-id="${id}"/>` + drawLabel(cx,cy,label);
+}
+function drawRect(svg, node, id, active){
+  const {x,y,w,h,label,cls} = node;
+  return `<rect class="rect ${active?cls:''}" x="${x}" y="${y}" width="${w}" height="${h}" rx="8" data-id="${id}"/>` + drawLabel(x+w/2,y+h/2,label);
+}
+function drawLabel(cx,cy,label){
+  const lines = label.split('\n');
+  const startY = cy - (lines.length-1)*7;
+  return lines.map((line,i)=>`<text class="flowtext" x="${cx}" y="${startY + i*14}">${line}</text>`).join('');
+}
+function pathD(points){
+  return points.map((p,i)=> (i===0?'M':'L') + p[0] + ',' + p[1]).join(' ');
+}
+
+function renderFlow(activePath, activeEdges){
+  const svg = document.getElementById('flowSvg');
+  let html = '<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#93a4b5"/></marker></defs>';
+
+  flowEdges.forEach(e=>{
+    const key = `${e.from}-${e.to}-${e.label}`;
+    const isActive = activeEdges && activeEdges.includes(key);
+    html += `<path class="edge ${isActive?'active':''}" d="${pathD(e.points)}" marker-end="url(#arrow)"/>`;
+    const mid = e.points[Math.floor(e.points.length/2)];
+    html += `<text class="edgelabel" x="${mid[0]+6}" y="${mid[1]-4}">${e.label}</text>`;
+  });
+
+  Object.entries(flowNodes).forEach(([id,node])=>{
+    const active = activePath && activePath.includes(id);
+    if(node.type === 'diamond') html += drawDiamond(svg,node,id,active);
+    else html += drawRect(svg,node,id,active);
+  });
+
+  svg.innerHTML = html;
+}
+
+/* ---------- Timeline rendering ---------- */
+function renderTimeline(meta){
+  const svg = document.getElementById('timelineSvg');
+  if(!meta.periodStart){ svg.innerHTML = ''; return; }
+  const {periodStart, periodEnd, extendedEnd, lsrd, entry, effective} = meta;
+
+  const allDates = [periodStart, extendedEnd, lsrd, entry, effective].filter(Boolean);
+  const minD = new Date(Math.min(...allDates.map(x=>x.getTime())));
+  const maxD = new Date(Math.max(...allDates.map(x=>x.getTime())));
+  const pad = 3*24*3600*1000;
+  const rangeStart = new Date(minD.getTime() - pad);
+  const rangeEnd = new Date(maxD.getTime() + pad);
+  const totalMs = rangeEnd - rangeStart || 1;
+  const marginX = 50, width = 900 - marginX*2;
+  const axisY = 75;
+  const xOf = (date) => marginX + ((date - rangeStart)/totalMs) * width;
+
+  let html = `<line x1="${marginX}" y1="${axisY}" x2="${900-marginX}" y2="${axisY}" stroke="#2b3a49" stroke-width="2"/>`;
+
+  // period band
+  const x1 = xOf(periodStart), x2 = xOf(periodEnd), x3 = xOf(extendedEnd);
+  html += `<rect x="${x1}" y="${axisY-15}" width="${x2-x1}" height="30" fill="rgba(58,160,255,.18)" stroke="#3aa0ff"/>`;
+  if(extendedEnd > periodEnd){
+    html += `<rect x="${x2}" y="${axisY-15}" width="${x3-x2}" height="30" fill="rgba(224,169,58,.15)" stroke="#e0a93a" stroke-dasharray="3,3"/>`;
+    html += `<text class="edgelabel" x="${(x2+x3)/2}" y="${axisY-20}" text-anchor="middle">+Additional Period(s)</text>`;
+  }
+  html += `<text class="edgelabel" x="${(x1+x2)/2}" y="${axisY-20}" text-anchor="middle">Current Pay Period</text>`;
+
+  // markers, staggered vertically below the axis to avoid overlapping labels when dates are close
+  const markerDefs = [
+    {date: lsrd, label:'LSRD', sub: fmt(lsrd), color:'#3aa0ff'},
+    {date: entry, label:'Entry Date', sub: fmt(entry), color:'#e0a93a'},
+    {date: effective, label:'Effective Date', sub: fmtd(effective), color:'#2fbf71'},
+  ].filter(m => m.date).sort((a,b) => xOf(a.date) - xOf(b.date));
+
+  const minGap = 130; // px, minimum horizontal separation before we stagger rows
+  const rowHeight = 62;
+  let lastX = -Infinity, row = 0;
+  markerDefs.forEach(m => {
+    const x = xOf(m.date);
+    if(x - lastX < minGap){ row = row + 1; } else { row = 0; }
+    lastX = x;
+    m.row = row;
+  });
+
+  markerDefs.forEach(m => {
+    const x = xOf(m.date);
+    const stemEndY = axisY + 20 + m.row * rowHeight;
+    html += `<line x1="${x}" y1="${axisY}" x2="${x}" y2="${stemEndY}" stroke="${m.color}" stroke-width="2"/>`;
+    html += `<circle cx="${x}" cy="${axisY}" r="4" fill="${m.color}"/>`;
+    html += `<text class="edgelabel" x="${x}" y="${stemEndY+14}" text-anchor="middle" fill="${m.color}" font-weight="600">${m.label}</text>`;
+    html += `<text class="edgelabel" x="${x}" y="${stemEndY+28}" text-anchor="middle" fill="${m.color}">${m.sub}</text>`;
+  });
+
+  const maxRow = markerDefs.reduce((mx,m) => Math.max(mx, m.row), 0);
+  const neededHeight = axisY + 20 + (maxRow+1) * rowHeight + 10;
+  svg.setAttribute('viewBox', `0 0 900 ${neededHeight}`);
+  svg.setAttribute('height', neededHeight);
+
+  svg.innerHTML = html;
+}
+
+/* ---------- Wire up ---------- */
+document.getElementById('evalBtn').addEventListener('click', () => {
+  const result = evaluate();
+  els.verdict.className = 'verdict ' + result.verdict;
+  els.verdict.textContent = result.title;
+  els.reason.innerHTML = `<strong>${result.title}</strong><ul>${result.bullets.map(b=>`<li>${b}</li>`).join('')}</ul>`;
+  renderFlow(result.path, result.edges);
+  renderTimeline(result.meta);
+});
+
+/* ---------- Presets ---------- */
+const presets = {
+  firstRun: () => {
+    els.periodStart.value = '2024-05-01';
+    els.periodEnd.value = '2024-05-31';
+    els.periodLength.value = 14;
+    els.additionalPeriods.value = 0;
+    els.runType.value = 'primary'; els.runType.dispatchEvent(new Event('change'));
+    els.periodStatus.value = 'notStarted';
+    els.lsrdDate.value = '2024-04-30'; els.lsrdTime.value = '23:59';
+    els.entryDate.value = '2024-04-15'; els.entryTime.value = '09:00';
+    els.effectiveDate.value = '2024-05-15';
+  },
+  missedFuture: () => {
+    els.periodStart.value = '2024-05-01';
+    els.periodEnd.value = '2024-05-31';
+    els.periodLength.value = 14;
+    els.additionalPeriods.value = 0;
+    els.runType.value = 'primary'; els.runType.dispatchEvent(new Event('change'));
+    els.periodStatus.value = 'inProgress';
+    els.lsrdDate.value = '2024-05-15'; els.lsrdTime.value = '00:00';
+    els.entryDate.value = '2024-05-19'; els.entryTime.value = '10:00';
+    els.effectiveDate.value = '2024-06-01';
+  },
+  additionalPeriod: () => {
+    els.periodStart.value = '2024-05-01';
+    els.periodEnd.value = '2024-05-31';
+    els.periodLength.value = 31;
+    els.additionalPeriods.value = 1;
+    els.runType.value = 'primary'; els.runType.dispatchEvent(new Event('change'));
+    els.periodStatus.value = 'inProgress';
+    els.lsrdDate.value = '2024-05-15'; els.lsrdTime.value = '00:00';
+    els.entryDate.value = '2024-05-19'; els.entryTime.value = '10:00';
+    els.effectiveDate.value = '2024-06-01';
+  },
+  correction: () => {
+    els.periodStart.value = '2024-05-01';
+    els.periodEnd.value = '2024-05-31';
+    els.periodLength.value = 31;
+    els.additionalPeriods.value = 1;
+    els.runType.value = 'primary'; els.runType.dispatchEvent(new Event('change'));
+    els.periodStatus.value = 'inProgress';
+    els.lsrdDate.value = '2024-05-22'; els.lsrdTime.value = '00:00';
+    els.entryDate.value = '2024-05-25'; els.entryTime.value = '10:00';
+    els.effectiveDate.value = '2024-06-01';
+  },
+  adhocHire: () => {
+    els.periodStart.value = '2024-04-01';
+    els.periodEnd.value = '2024-04-30';
+    els.periodLength.value = 14;
+    els.additionalPeriods.value = 0;
+    els.runType.value = 'adhoc'; els.runType.dispatchEvent(new Event('change'));
+    els.manualMode.value = 'incremental';
+    els.ediWorker.checked = true;
+    els.lsrdDate.value = '2024-04-26'; els.lsrdTime.value = '12:00';
+    els.entryDate.value = '2024-04-26'; els.entryTime.value = '15:00';
+    els.effectiveDate.value = '2024-04-18';
+  }
+};
+document.querySelectorAll('.presets button').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    presets[btn.dataset.preset]();
+    document.getElementById('evalBtn').click();
+  });
+});
+
+// default: load first preset on page load
+presets.firstRun();
+renderFlow([], []);
+</script>
+</body>
+</html>
